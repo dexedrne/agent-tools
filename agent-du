@@ -19,10 +19,10 @@ def measure(base, names, cutoff):
     rows = {}
     errors = 0
     try:
-        if not stat.S_ISDIR(base.lstat().st_mode):
+        if not stat.S_ISDIR(base.stat().st_mode):
             return {}, 1
     except FileNotFoundError:
-        return {}, 0
+        return {}, int(base.is_symlink())
     except OSError:
         return {}, 1
     stack = [(base, None)]
@@ -66,7 +66,9 @@ def main():
     errors = 0
     for tool, (base, names) in ROOTS.items():
         groups, skipped = measure(Path(base).expanduser(), names, cutoff)
-        errors += skipped
+        if skipped:
+            print(f"{tool} scan incomplete ({skipped} errors)", file=sys.stderr)
+            errors += skipped
         for name, counts in groups.items():
             rows.append((*counts, f"{tool} / {name}"))
 
@@ -75,7 +77,6 @@ def main():
         print(f"{size(total):>11}  {size(old):>14}  {count:8}  {label}")
     print("Total logical size", size(sum(row[0] for row in rows)))
     if errors:
-        print(f"Incomplete scan ({errors} errors)", file=sys.stderr)
         return 2
     if not rows:
         print("No regular files found.", file=sys.stderr)

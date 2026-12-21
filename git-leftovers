@@ -15,7 +15,7 @@ def git(directory, *args):
     )
 
 
-def inspect(path, common, fields):
+def inspect(path, common, fields, checkouts):
     if "prunable" in fields:
         raise ValueError("stale checkout")
     top = os.fsdecode(git(path, "rev-parse", "--show-toplevel")[:-1])
@@ -24,10 +24,16 @@ def inspect(path, common, fields):
 
     changes = git(path, "status", "--porcelain=v1", "-z", "--no-renames",
                   "--untracked-files=all", "--ignore-submodules=none").split(b"\0")[:-1]
-    new = sum(line.startswith(b"?? ") for line in changes)
+    # Git reports a nested checkout as one untracked directory in the parent.
+    tracked = new = 0
+    for line in changes:
+        if not line.startswith(b"?? "):
+            tracked += 1
+        elif not line.endswith(b"/") or os.path.join(path, os.fsdecode(line[3:-1])) not in checkouts:
+            new += 1
     notes = []
-    if len(changes) > new:
-        notes.append(f"tracked={len(changes) - new}")
+    if tracked:
+        notes.append(f"tracked={tracked}")
     if new:
         notes.append(f"untracked={new}")
     if fields["HEAD"].strip("0"):
@@ -59,7 +65,7 @@ def main():
     except (OSError, subprocess.CalledProcessError):
         print("ERROR  Cannot list worktrees. Check Git and the repository path.", file=sys.stderr)
         return 2
-    result = 0
+    records = []
     for record in data.rstrip(b"\0").split(b"\0\0"):
         fields = {}
         for line in os.fsdecode(record).split("\0"):
@@ -67,12 +73,23 @@ def main():
             fields[key] = value
         if "bare" in fields:
             continue
+        records.append(fields)
+
+    checkouts = {entry["worktree"] for entry in records if "prunable" not in entry}
+    result = 0
+    for fields in records:
         path = fields["worktree"]
         label = fields.get("branch", "HEAD").removeprefix("refs/heads/")
         try:
-            notes = inspect(path, common, fields)
+            # Git may list a submodule or separate Git directory by its metadata path.
+            if path == common:
+                here = os.fsdecode(git(repo, "rev-parse", "--absolute-git-dir")[:-1])
+                start = repo if os.path.samefile(here, common) else common
+                path = os.fsdecode(git(start, "rev-parse", "--show-toplevel")[:-1])
+            notes = inspect(path, common, fields, checkouts)
         except (KeyError, ValueError, OSError, subprocess.CalledProcessError):
-            print(f"ERROR   {label!r}  {path!r}  could not inspect checkout")
+            reason = "stale worktree" if "prunable" in fields else "could not inspect checkout"
+            print(f"ERROR   {label!r}  {path!r}  {reason}  {fields.get('HEAD', '')[:12]}")
             result = 2
             continue
         status = "REVIEW" if notes else "QUIET"

@@ -30,9 +30,13 @@ class Tools(unittest.TestCase):
         self.repo()
         check = TOOLS / "git-leftovers"
         self.assertIn("QUIET", self.invoke(check))
-        (self.home / ".git/info/exclude").write_text("/side tree/\n")
         self.invoke("git", "worktree", "add", "-b", "fix", "side tree")
         side = self.home / "side tree"
+        self.assertEqual(self.invoke(check).count("QUIET"), 2)
+        note = self.home / "note"
+        note.touch()
+        self.assertIn("untracked=1", self.invoke(check, code=1))
+        note.unlink()
         (side / "changes").write_text("new")
         self.invoke("git", "-C", side, "add", "changes")
         (side / "quiet\nfile").touch()
@@ -56,6 +60,31 @@ class Tools(unittest.TestCase):
         self.assertIn("ERROR", self.invoke(TOOLS / "git-leftovers", code=2))
         self.invoke("git", "init", "-b", "main")
         self.assertIn("no initial commit", self.invoke(TOOLS / "git-leftovers", code=1))
+
+    def test_submodule_checkout(self):
+        self.repo()
+        self.invoke("git", "-c", "protocol.file.allow=always", "submodule", "add", str(self.home), "library")
+        check = TOOLS / "git-leftovers"
+        self.assertIn("QUIET", self.invoke(check, "library"))
+        (self.home / "library/note").touch()
+        self.assertIn("untracked=1", self.invoke(check, "library", code=1))
+
+    def test_separate_git_directory(self):
+        self.invoke("git", "init", "--separate-git-dir=metadata", "project")
+        (self.home / "project/note").touch()
+        report = self.invoke(TOOLS / "git-leftovers", "project", code=1)
+        self.assertIn("untracked=1", report)
+
+    def test_symlink_root(self):
+        base = self.home / "external"
+        base.mkdir()
+        link = self.home / ".codex"
+        link.symlink_to(base)
+        (base / "file").write_bytes(b"x" * 1024)
+        (base / "loop").symlink_to(self.home)
+        self.assertIn("Total logical size 1.0 KiB", self.invoke(TOOLS / "agent-du"))
+        base.rename(self.home / "moved")
+        self.assertIn("Codex", self.invoke(TOOLS / "agent-du", code=2))
 
     def test_space(self):
         self.assertIn("No regular files", self.invoke(TOOLS / "agent-du", code=1))
