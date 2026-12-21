@@ -53,10 +53,33 @@ def common_dir(path):
     return os.fsdecode(git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")[:-1])
 
 
+def stash_count(repo):
+    # Unlike git stash list, these work in bare repositories and expose a damaged stash ref.
+    try:
+        git(repo, "reflog", "exists", "refs/stash")
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+    else:
+        count = int(git(repo, "rev-list", "--walk-reflogs", "--count", "refs/stash", "--"))
+        if count:
+            return count
+    # Expired or missing reflogs can leave a stash commit accessible only by its ref.
+    try:
+        git(repo, "show-ref", "--verify", "--quiet", "refs/stash")
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return 0
+        raise
+    raise ValueError("stash ref without entries")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", nargs="?", default=".")
-    repo = parser.parse_args().repo
+    parser.add_argument("--stashes", action="store_true", help="also report the repository-wide stash count")
+    args = parser.parse_args()
+    repo = args.repo
     if any(key in os.environ for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")):
         parser.error("run outside Git hooks with no repository environment overrides")
     try:
@@ -95,6 +118,14 @@ def main():
         status = "REVIEW" if notes else "QUIET"
         print(f"{status:7} {label!r}  {path!r}  {', '.join(notes)}".rstrip())
         result = max(result, int(bool(notes)))
+    if args.stashes:
+        try:
+            count = stash_count(repo)
+        except (ValueError, OSError, subprocess.CalledProcessError):
+            print("ERROR   could not count stashes")
+            return 2
+        print(f"{'REVIEW' if count else 'QUIET':7} stashes={count}")
+        result = max(result, int(bool(count)))
     return result
 
 

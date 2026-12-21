@@ -75,6 +75,29 @@ class Tools(unittest.TestCase):
         report = self.invoke(TOOLS / "git-leftovers", "project", code=1)
         self.assertIn("untracked=1", report)
 
+    def test_stashes(self):
+        self.repo()
+        check = TOOLS / "git-leftovers"
+        self.assertIn("QUIET   stashes=0", self.invoke(check, "--stashes"))
+        self.invoke("git", "worktree", "add", "-b", "fix", "side")
+        for name in ("one", "two"):
+            (self.home / name).touch()
+            self.invoke("git", "add", name)
+            self.invoke("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "stash", "push", "-m", f"secret {name}")
+        self.assertNotIn("stash", self.invoke(check))
+        for path in (".", "side", ".git"):
+            report = self.invoke(check, "--stashes", path, code=1)
+            self.assertIn("REVIEW  stashes=2", report)
+            self.assertEqual(report.count("stashes="), 1)
+            self.assertNotIn("secret", report)
+        side = self.home / "side"
+        side.rename(self.home / "gone")
+        self.assertIn("REVIEW  stashes=2", self.invoke(check, "--stashes", code=2))
+        (self.home / "gone").rename(side)
+        self.invoke("git", "reflog", "expire", "--expire=all", "refs/stash")
+        self.assertIn("could not count stashes", self.invoke(check, "--stashes", code=2))
+
     def test_symlink_root(self):
         base = self.home / "external"
         base.mkdir()
