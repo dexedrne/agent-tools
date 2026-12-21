@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Find unfinished work across Git worktrees without fetching or changing them."""
+import argparse
+import os
+import subprocess
+import sys
+
+
+def git(directory, *args):
+    return subprocess.check_output(
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+         "-C", directory, *args],
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def inspect(path, common, fields):
+    if "prunable" in fields:
+        raise ValueError("stale checkout")
+    top = os.fsdecode(git(path, "rev-parse", "--show-toplevel")[:-1])
+    if not os.path.samefile(path, top) or not os.path.samefile(common, common_dir(path)):
+        raise ValueError("missing or replaced checkout")
+
+    changes = git(path, "status", "--porcelain=v1", "-z", "--no-renames",
+                  "--untracked-files=all", "--ignore-submodules=none").split(b"\0")[:-1]
+    new = sum(line.startswith(b"?? ") for line in changes)
+    notes = []
+    if len(changes) > new:
+        notes.append(f"tracked={len(changes) - new}")
+    if new:
+        notes.append(f"untracked={new}")
+    if fields["HEAD"].strip("0"):
+        count = int(git(path, "rev-list", "--count", "HEAD", "--not", "--remotes"))
+        if count:
+            notes.append(f"outside-remotes={count}")
+    else:
+        notes.append("no initial commit")
+    if "locked" in fields:
+        notes.append("locked")
+    if "detached" in fields:
+        notes.append("detached HEAD")
+    return notes
+
+
+def common_dir(path):
+    return os.fsdecode(git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")[:-1])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", nargs="?", default=".")
+    repo = parser.parse_args().repo
+    if any(key in os.environ for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")):
+        parser.error("run outside Git hooks with no repository environment overrides")
+    try:
+        common = common_dir(repo)
+        data = git(repo, "worktree", "list", "--porcelain", "-z")
+    except (OSError, subprocess.CalledProcessError):
+        print("ERROR  Cannot list worktrees. Check Git and the repository path.", file=sys.stderr)
+        return 2
+    result = 0
+    for record in data.rstrip(b"\0").split(b"\0\0"):
+        fields = {}
+        for line in os.fsdecode(record).split("\0"):
+            key, _, value = line.partition(" ")
+            fields[key] = value
+        if "bare" in fields:
+            continue
+        path = fields["worktree"]
+        label = fields.get("branch", "HEAD").removeprefix("refs/heads/")
+        try:
+            notes = inspect(path, common, fields)
+        except (KeyError, ValueError, OSError, subprocess.CalledProcessError):
+            print(f"ERROR   {label!r}  {path!r}  could not inspect checkout")
+            result = 2
+            continue
+        status = "REVIEW" if notes else "QUIET"
+        print(f"{status:7} {label!r}  {path!r}  {', '.join(notes)}".rstrip())
+        result = max(result, int(bool(notes)))
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(main())
