@@ -16,6 +16,13 @@ git clone https://github.com/dexedrne/agent-tools.git
 cd agent-tools
 ```
 
+Check which versions you have without scanning any folders.
+
+```sh
+python3 git-leftovers --version
+python3 agent-du --version
+```
+
 ## Find the edit you nearly missed
 
 Run this from the folder containing the scripts. Point it at any checkout of your project.

@@ -76,6 +76,7 @@ def stash_count(repo):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version="git-leftovers 1.1.0")
     parser.add_argument("repo", nargs="?", default=".")
     parser.add_argument("--stashes", action="store_true", help="also report the repository-wide stash count")
     args = parser.parse_args()

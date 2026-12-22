@@ -60,7 +60,9 @@ def size(n):
 
 
 def main():
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version="agent-du 1.1.0")
+    parser.parse_args()
     try:
         roots = {tool: (Path(base).expanduser(), names) for tool, (base, names) in ROOTS.items()}
     except RuntimeError:

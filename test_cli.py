@@ -26,6 +26,10 @@ class Tools(unittest.TestCase):
                     "commit", "--allow-empty", "-m", "start")
         self.invoke("git", "update-ref", "refs/remotes/origin/main", "HEAD")
 
+    def test_version_without_a_checkout_or_data(self):
+        for name in ("agent-du", "git-leftovers"):
+            self.assertRegex(self.invoke(TOOLS / name, "--version"), rf"^{name} \d+\.\d+\.\d+\n$")
+
     def test_worktrees(self):
         self.repo()
         check = TOOLS / "git-leftovers"
