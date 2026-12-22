@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Measure a UTF-8 prompt from stdin without printing any of its text."""
+import argparse
+import sys
+
+MAX_INPUT = 8 * 1024 * 1024
+MAX_LINES = 100_000
+TOP = 3
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse quotes bad arguments, which could be prompt text passed by mistake.
+        super().error("invalid arguments (the prompt is read from stdin only)")
+
+
+def fail(reason):
+    print(f"agent-budget: {reason}", file=sys.stderr)
+    return 2
+
+
+def split_lines(data):
+    lines = data.split(b"\n")
+    if not lines[-1]:
+        lines.pop()
+    return [line.removesuffix(b"\r") for line in lines]
+
+
+def repeats(lines):
+    """Return (redundant bytes, first line number, count), largest first."""
+    seen = {}
+    for number, line in enumerate(lines, 1):
+        if line in seen:
+            seen[line][1] += 1
+        elif line.decode("utf-8").strip():
+            seen[line] = [number, 1]
+    found = [(len(line) * (count - 1), first, count)
+             for line, (first, count) in seen.items() if count > 1]
+    return sorted(found, key=lambda item: (-item[0], item[1]))
+
+
+def main():
+    p = Parser(description=__doc__, allow_abbrev=False,
+               epilog="Exit status: 0 ok, 1 over budget, 2 invalid input. "
+                      "Repeated bytes exclude line endings.")
+    p.add_argument("--version", action="version", version="agent-budget 1.1.0")
+    p.add_argument("--bytes", type=int, metavar="N",
+                   help=f"hard byte budget (1 to {MAX_INPUT})")
+    args = p.parse_args()
+    if args.bytes is not None and not 1 <= args.bytes <= MAX_INPUT:
+        return fail(f"--bytes must be between 1 and {MAX_INPUT}")
+    if sys.stdin is None:
+        return fail("stdin is closed")
+    try:
+        data = sys.stdin.buffer.read(MAX_INPUT + 1)
+        if len(data) > MAX_INPUT:
+            return fail("input is larger than 8 MiB")
+        data.decode("utf-8")
+    except OSError:
+        return fail("cannot read stdin")
+    except UnicodeError:
+        return fail("input is not valid UTF-8")
+    # Count before splitting so that many tiny lines cannot exhaust memory.
+    line_count = data.count(b"\n") + (not data.endswith(b"\n") and bool(data))
+    if line_count > MAX_LINES:
+        return fail(f"input has more than {MAX_LINES} lines")
+
+    found = repeats(split_lines(data))
+    print(f"bytes: {len(data)}")
+    print(f"lines: {line_count}")
+    print(f"tokens: ~{(len(data) + 3) // 4} (approximate, bytes/4)")
+    print(f"repeated-line bytes: {sum(item[0] for item in found)}")
+    for redundant, first, count in found[:TOP]:
+        print(f"  line {first}: count {count}, redundant bytes {redundant}")
+    if args.bytes is not None and len(data) > args.bytes:
+        sys.stdout.flush()
+        print(f"agent-budget: over budget by {len(data) - args.bytes} bytes "
+              f"(limit {args.bytes})", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

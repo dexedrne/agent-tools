@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Preview or run a JSON plan of independent, noninteractive foreground commands."""
+import argparse
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+MAX_BYTES = 1024 * 1024
+MAX_JOBS = 256
+
+
+def load(path):
+    """Return unique (job number, argv) pairs and the duplicate count."""
+    if not path.is_file():
+        raise ValueError("expected a regular file")
+    with path.open("rb") as source:
+        data = source.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError("larger than 1 MiB")
+    try:
+        plan = json.loads(data.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        raise ValueError("invalid UTF-8 JSON") from None
+    if not isinstance(plan, list) or not 1 <= len(plan) <= MAX_JOBS:
+        raise ValueError(f"expected a list of 1 to {MAX_JOBS} jobs")
+    unique = {}
+    for number, argv in enumerate(plan, 1):
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+            raise ValueError(f"job {number}: expected a nonempty list of strings")
+        if not argv[0].strip():
+            raise ValueError(f"job {number}: empty program")
+        try:
+            for arg in argv:
+                arg.encode("utf-8")  # rejects lone surrogates
+                os.fsencode(arg)     # rejects text this locale cannot pass on
+        except UnicodeError:
+            raise ValueError(f"job {number}: invalid text") from None
+        if any("\0" in arg for arg in argv):
+            raise ValueError(f"job {number}: NUL in argument")
+        unique.setdefault(tuple(argv), number)
+    return [(number, argv) for argv, number in unique.items()], len(plan) - len(unique)
+
+
+def run(jobs, limit):
+    """Return {job number: exit code} for failures, in detection order, and unstarted jobs."""
+    queue = deque(jobs)
+    running = {}
+    failed = {}
+    # Threads only wait. Every launch happens here, in plan order.
+    with ThreadPoolExecutor(limit) as pool:
+        while running or (queue and not failed):
+            timeout = None
+            if queue and not failed and len(running) < limit:
+                timeout = 0  # look for failures between launches
+                number, argv = queue.popleft()
+                try:
+                    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
+                except (FileNotFoundError, NotADirectoryError):
+                    failed[number] = 127
+                except OSError:
+                    failed[number] = 126
+                else:
+                    running[pool.submit(process.wait)] = number
+            done, _ = wait(running, timeout, FIRST_COMPLETED)
+            for future in sorted(done, key=running.get):
+                number, code = running.pop(future), future.result()
+                if code:
+                    failed[number] = code if code > 0 else 128 - code
+    return failed, [number for number, _ in queue]
+
+
+def numbers(items):
+    return ", ".join(map(str, items))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    p.add_argument("--version", action="version", version="agent-batch 1.1.0")
+    p.add_argument("--run", action="store_true", help="start the jobs (default is preview only)")
+    p.add_argument("--jobs", type=int, choices=range(1, 5), default=1,
+                   help="maximum jobs at once (default 1)")
+    p.add_argument("plan", type=Path, metavar="PLAN.json", help='such as [["program", "argument"]]')
+    args = p.parse_args()
+    try:
+        jobs, duplicates = load(args.plan)
+    except OSError:
+        p.error("plan: unreadable file")
+    except ValueError as error:
+        p.error(f"plan: {error}")
+
+    if not args.run:
+        print(f"Would run {len(jobs)} job(s): {numbers(number for number, _ in jobs)}")
+        print(f"Duplicates skipped: {duplicates}")
+        print("Preview only. Add --run to start.")
+        return 0
+
+    try:
+        failed, unstarted = run(jobs, args.jobs)
+    except KeyboardInterrupt:
+        print("agent-batch: interrupted, remaining jobs not started", file=sys.stderr)
+        return 130
+    passed = len(jobs) - len(failed) - len(unstarted)
+    print(f"agent-batch: {passed} passed, {len(failed)} failed, {len(unstarted)} not started, "
+          f"{duplicates} duplicate(s) skipped", file=sys.stderr)
+    for number, code in failed.items():
+        print(f"agent-batch: job {number} failed with exit code {code}", file=sys.stderr)
+    if unstarted:
+        print(f"agent-batch: not started: {numbers(unstarted)}", file=sys.stderr)
+    return next(iter(failed.values()), 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

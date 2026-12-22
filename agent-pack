@@ -71,7 +71,10 @@ def main():
             groups.setdefault(path, []).append((start, end, number))
         for path, ranges in groups.items():
             number = ranges[0][2]
-            lines = read_text(path).splitlines()
+            # Match Python source locations even with Unicode separators inside a string.
+            lines = re.split(r"\r\n?|\n", read_text(path))
+            if not lines[-1]:
+                lines.pop()
             header = f"--- {str(path)!r} ---\n".encode()
             last = 0
             for start, end, number in sorted(ranges):

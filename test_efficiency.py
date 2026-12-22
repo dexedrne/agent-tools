@@ -29,6 +29,13 @@ class Efficiency(unittest.TestCase):
         self.call(PACK, "a file:4-2", code=2)
         self.call(PACK, "a file:20", code=2)
 
+    def test_pack_counts_physical_source_lines(self):
+        text = "title = 'alpha\u2028beta'\r\n@cache\rdef parse():\n    pass\n"
+        (self.cwd / "sample.py").write_bytes(text.encode())
+        got = self.call(PACK, "sample.py:2-4")
+        self.assertEqual(got.stdout, b"--- 'sample.py' ---\n2: @cache\n3: def parse():\n4:     pass\n")
+        self.call(PACK, "sample.py:5", code=2)
+
     def test_pack_exact_bytes(self):
         (self.cwd / "a").write_text("café\n🍒\n")
         size = len(self.call(PACK, "a").stdout)

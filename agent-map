@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Outline the classes and functions in Python source read from stdin.
+
+Each row is START-END KIND QUALIFIED.NAME. Pass START-END to agent-pack to read the source.
+"""
+import argparse
+import ast
+import re
+import sys
+import warnings
+
+MAX_INPUT = 1024 * 1024
+MAX_SYMBOLS = 100
+MAX_OUTPUT = 64 * 1024
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+# Only these nodes can hold a definition, so expressions are never walked.
+BLOCKS = (ast.stmt, ast.excepthandler, ast.match_case)
+
+
+def parse(data):
+    text = data.decode("utf-8-sig")
+    with warnings.catch_warnings():
+        # Parser warnings can repeat parts of the source.
+        warnings.simplefilter("ignore")
+        return text, ast.parse(text)
+
+
+def symbols(tree):
+    """Yield (node, kind, qualified name) in source order without recursion."""
+    stack = [(tree, "", False)]
+    while stack:
+        node, scope, in_class = stack.pop()
+        is_class = isinstance(node, ast.ClassDef)
+        if is_class or isinstance(node, FUNCTIONS):
+            kind = "class" if is_class else "method" if in_class else "function"
+            if isinstance(node, ast.AsyncFunctionDef):
+                kind = "async " + kind
+            name = scope + node.name
+            yield node, kind, name
+            scope, in_class = name + ".", is_class
+        children = [child for child in ast.iter_child_nodes(node) if isinstance(child, BLOCKS)]
+        stack.extend((child, scope, in_class) for child in reversed(children))
+
+
+def first_line(node, lines):
+    if not node.decorator_list:
+        return node.lineno
+    # In "@(\n    name)" the expression starts below its "@", so step back to that line.
+    line = node.decorator_list[0].lineno
+    while line > 1 and not lines[line - 1].lstrip().startswith("@"):
+        line -= 1
+    return line
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version="agent-map 1.1.0")
+    p.add_argument("--match", default="", metavar="TEXT",
+                   help="only qualified names containing TEXT, ignoring case")
+    args = p.parse_args()
+    if sys.stdin is None or sys.stdin.isatty():
+        p.error("pipe Python source to stdin")
+    try:
+        data = sys.stdin.buffer.read(MAX_INPUT + 1)
+        if len(data) > MAX_INPUT:
+            p.error("input exceeds 1 MiB")
+        text, tree = parse(data)
+    except OSError:
+        p.error("cannot read stdin")
+    except UnicodeError:
+        p.error("input is not valid UTF-8")
+    except SyntaxError as exc:
+        p.error("invalid Python syntax" + (f" near line {exc.lineno}" if exc.lineno else ""))
+    except ValueError:
+        p.error("input is not valid Python source")
+    except (RecursionError, MemoryError):
+        p.error("input is too deeply nested to parse")
+
+    lines = re.split(r"\r\n|\r|\n", text)
+    wanted = args.match.casefold()
+    output = bytearray()
+    count = 0
+    limited = False
+    for node, kind, name in symbols(tree):
+        if wanted not in name.casefold():
+            continue
+        start, end = first_line(node, lines), node.end_lineno
+        row = f"{start}-{end} {kind} {name}\n".encode()
+        if count == MAX_SYMBOLS or len(output) + len(row) > MAX_OUTPUT:
+            limited = True
+            break
+        output.extend(row)
+        count += 1
+    sys.stdout.buffer.write(output)
+    if limited:
+        print(f"agent-map: output limit reached after {count} symbols, narrow with --match", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

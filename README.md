@@ -1,9 +1,12 @@
 # Agent tools
 
-Seven tools for keeping coding sessions small, coordinating jobs and reviewing unfinished work. Each command is a standalone Python script. No server, account or pip install.
+Ten tools for keeping coding sessions small, coordinating jobs and reviewing unfinished work. Each command is a standalone Python script. No server, account or pip install.
 
 | When you want to… | Run |
 | --- | --- |
+| [Find a Python definition](#find-a-python-definition) | `./agent-map --match parse < src/app.py` |
+| [Check a prompt for repeated text](#check-a-prompt-for-repeated-text) | `./agent-budget --bytes 6000 < prompt.txt` |
+| [Preview a queue of jobs](#preview-a-queue-of-jobs) | `./agent-batch checks.json` |
 | [Send only the source lines you need](#send-only-the-source-lines-you-need) | `./agent-pack src/app.py:20-70` |
 | [Shorten noisy logs](#shorten-noisy-logs) | `./agent-log --lines 12 -- make test` |
 | [Check a Linux machine before starting a job](#check-a-linux-machine-before-starting-a-job) | `./agent-run --cpus 2 -- make -j2` |
@@ -24,6 +27,29 @@ cd agent-tools
 ```
 
 Or download scripts from a [release](https://github.com/dexedrne/agent-tools/releases/latest). To verify a complete set, download the scripts and matching `SHA256SUMS` together and run `sha256sum -c SHA256SUMS`. Review the code before running it. Each command accepts `--version`.
+
+## Find a Python definition
+
+Try this from the tools directory. Suppose you want to see how `agent-run` recognizes a duplicate job.
+
+```sh
+./agent-map --match claim < agent-run
+./agent-pack agent-run:45-53
+```
+
+The first command lists matching definitions with their inclusive line ranges. Use the range it returns for the second command. In this version the selected function takes 477 bytes including line numbers, compared with 4,208 bytes for the file.
+
+Omit `--match` for an outline. Names can be sensitive. The parser uses the installed Python grammar and never runs the source. Use UTF-8 Python up to 1 MiB. Exit 1 means the outline was truncated at 100 matches or 64 KiB. Exit 2 means the input or arguments were invalid.
+
+## Check a prompt for repeated text
+
+```sh
+./agent-budget --bytes 6000 < prompt.txt
+```
+
+The report counts bytes and lines without printing the prompt. It ranks the three biggest repeated nonblank lines by the bytes in their extra copies, excluding line endings. Look at the first occurrence of each before removing anything. Repetition can be intentional.
+
+The token estimate divides UTF-8 bytes by four and rounds up. Actual counts depend on the model and text. Use the exact byte count for automation. Exit 1 means the prompt exceeded the requested budget. Exit 2 means invalid input, including more than 8 MiB or 100,000 lines.
 
 ## Send only the source lines you need
 
@@ -62,6 +88,28 @@ Without a command, print the current headroom. By default a job needs 1,024 MiB 
 Identical argument lists run from the same directory by the same user share a duplicate check within the Linux network namespace. Environment differences do not distinguish jobs. The check uses an inherited socket, so a process that closes extra descriptors can release it early. Background descendants can hold it longer. Use foreground jobs.
 
 A refusal before launch exits 75 for low headroom or a duplicate, 1 for resource errors, 2 for bad options and 126 or 127 for a launch failure. A started command owns its exit code. Commands after `--` run directly with your permissions. Neither wrapper supplies a sandbox. Memory and disk are checked at launch only. They are not reserved or capped. Use your existing worker limits, thermal controls and concurrency rules.
+
+## Preview a queue of jobs
+
+Save this example as `checks.json` in the tools directory. Each row is a program followed by its arguments. Include only independent checks that are safe to run once.
+
+```json
+[
+  ["./agent-pack", "--version"],
+  ["./agent-run", "--version"],
+  ["./agent-pack", "--version"]
+]
+```
+
+```sh
+./agent-batch checks.json
+# After reviewing the actual file, run the two unique jobs on Linux.
+./agent-run --cpus 2 -- ./agent-batch --run checks.json
+```
+
+The preview starts nothing and omits argument values. Read the file yourself before using `--run`. A plan can run arbitrary programs with your permissions. Use only trusted plans and a trusted working directory. Child output goes straight to the terminal and may contain secrets.
+
+Plans accept 1 to 256 commands in up to 1 MiB of UTF-8 JSON. The default is one foreground command at a time. Commands receive no stdin and run directly without shell expansion. Use `--jobs 2` for independent work when the machine has room (maximum 4). Concurrent output can interleave. Once a failure is detected, running jobs finish and pending jobs are skipped. The command returns a failure status. There is no automatic retry.
 
 ## Hand a task to another session
 
