@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Check Linux headroom, then start one lower-priority copy of a foreground job."""
+import argparse
+import errno
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import sys
+
+MIB = 1024 * 1024
+
+
+def available_ram(proc=Path("/proc"), root=Path("/sys/fs/cgroup")):
+    for line in (proc / "meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            available = int(line.split()[1]) * 1024
+            break
+    else:
+        raise ValueError("missing MemAvailable")
+    # A container or service can have less room than the host.
+    for line in (proc / "self/cgroup").read_text().splitlines():
+        if not line.startswith("0::"):
+            continue
+        relative = Path(line[3:].lstrip("/"))
+        if ".." in relative.parts:
+            raise ValueError("cgroup outside visible tree")
+        group = root / relative
+        while True:
+            try:
+                cap = (group / "memory.max").read_text().strip()
+            except FileNotFoundError:
+                cap = "max"
+            if cap != "max":
+                used = int((group / "memory.current").read_text())
+                available = min(available, max(0, int(cap) - used))
+            if group == root:
+                break
+            group = group.parent
+    return available // MIB
+
+
+def claim(command):
+    # Abstract Linux sockets disappear when the last holder closes the descriptor.
+    cwd = os.stat(".")
+    key = f"{os.getuid()}:{cwd.st_dev}:{cwd.st_ino}".encode()
+    digest = hashlib.sha256(b"\0".join([key, *map(os.fsencode, command)])).hexdigest()
+    lock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    lock.bind("\0agent-run-" + digest)
+    lock.set_inheritable(True)
+    return lock
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="version", version="agent-run 1.1.0")
+    p.add_argument("--min-ram", type=int, default=1024, help="available MiB required (default 1024)")
+    p.add_argument("--min-disk", type=int, default=1024, help="free MiB required here (default 1024)")
+    p.add_argument("--cpus", type=int, default=2, help="maximum initial logical CPUs (default 2)")
+    p.add_argument("command", nargs=argparse.REMAINDER, help="-- command [args...], omit to check only")
+    args = p.parse_args()
+    if sys.platform != "linux":
+        p.error("Linux is required")
+    if min(args.min_ram, args.min_disk) < 0 or args.cpus < 1:
+        p.error("minimums must be nonnegative and --cpus must be positive")
+    if args.command and (args.command[0] != "--" or len(args.command) < 2):
+        p.error("use -- command [args...]")
+    ram = available_ram()
+    disk = shutil.disk_usage(".").free // MIB
+    cpus = sorted(os.sched_getaffinity(0))[:args.cpus]
+    status = f"{ram} MiB RAM available, {disk} MiB disk free, {len(cpus)} CPUs selected"
+    if ram < args.min_ram or disk < args.min_disk:
+        print(f"agent-run: need {args.min_ram} MiB RAM and {args.min_disk} MiB disk. {status}",
+              file=sys.stderr)
+        return 75
+    if not args.command:
+        print(status)
+        return 0
+
+    command = args.command[1:]
+    try:
+        lock = claim(command)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+        print("agent-run: identical job already active here", file=sys.stderr)
+        return 75
+    with lock:
+        priority = os.getpriority(os.PRIO_PROCESS, 0)
+        if priority < 10:
+            os.nice(10 - priority)
+        os.sched_setaffinity(0, cpus)
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        try:
+            os.execvp(command[0], command)
+        except (FileNotFoundError, NotADirectoryError):
+            print("agent-run: command or interpreter missing", file=sys.stderr)
+            return 127
+        except OSError:
+            print("agent-run: cannot launch command", file=sys.stderr)
+            return 126
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, IndexError):
+        print("agent-run: could not verify resources or prepare the job", file=sys.stderr)
+        sys.exit(1)

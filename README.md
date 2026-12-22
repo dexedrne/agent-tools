@@ -1,13 +1,18 @@
 # Agent tools
 
-Four read-only tools for people working with coding agents. Each command is a standalone Python script. No server, account or pip install.
+Seven tools for keeping coding sessions small, coordinating jobs and reviewing unfinished work. Each command is a standalone Python script. No server, account or pip install.
 
 | When you want to… | Run |
 | --- | --- |
+| [Send only the source lines you need](#send-only-the-source-lines-you-need) | `./agent-pack src/app.py:20-70` |
+| [Shorten noisy logs](#shorten-noisy-logs) | `./agent-log --lines 12 -- make test` |
+| [Check a Linux machine before starting a job](#check-a-linux-machine-before-starting-a-job) | `./agent-run --cpus 2 -- make -j2` |
 | [Hand a task to another session](#hand-a-task-to-another-session) | `python3 agent-handoff` |
 | [Find old worktrees and build output](#find-old-worktrees-and-build-output) | `python3 agent-clean` |
 | [Find unfinished edits and local commits](#find-the-edit-you-nearly-missed) | `python3 git-leftovers` |
 | [Measure local agent storage](#count-local-agent-files) | `python3 agent-du` |
+
+For a short set of instructions you can adapt for a coding agent, see [the agent guide](AGENT-GUIDE.md).
 
 ## Get the scripts
 
@@ -19,6 +24,44 @@ cd agent-tools
 ```
 
 Or download scripts from a [release](https://github.com/dexedrne/agent-tools/releases/latest). To verify a complete set, download the scripts and matching `SHA256SUMS` together and run `sha256sum -c SHA256SUMS`. Review the code before running it. Each command accepts `--version`.
+
+## Send only the source lines you need
+
+From the project directory, name the files or inclusive line ranges to include. The output groups repeated paths, merges overlapping lines and preserves source line numbers. It never walks the repository.
+
+```sh
+agent-pack --bytes 6000 src/app.py:20-70 src/app.py:65-90 tests/test_app.py:12
+```
+
+The default stdout budget is 12,000 UTF-8 bytes including labels. Model token counts vary. Exit 1 means the next complete line would exceed the budget. Use a smaller range. Exit 2 means invalid or unreadable input. A path ending in a colon and digits is interpreted as a line selection.
+
+Use regular UTF-8 files up to 4 MiB each on a POSIX system. Absolute paths, parent traversal, symlinks, binary input with NUL bytes and some common private filenames such as `.env` are refused. This does not redact secrets in code, detect all private files or prevent hard links. Review output before sharing.
+
+## Shorten noisy logs
+
+```sh
+agent-log --lines 12 < build.log
+agent-log --lines 20 -- make test
+agent-log --quiet-success -- python3 -B -m unittest -v
+```
+
+Reads a stream without saving a copy. It groups adjacent matching displayed lines, keeps the beginning, favors early error messages and fills the remaining space from the tail. Numbers refer to the original log. The default is 30 displayed groups plus a summary. Long lines are shortened to 400 characters and some terminal controls are removed. The summary is lossy. Keep the original log if you might need exact text or warnings.
+
+Command mode combines stdout and stderr, waits for the command to finish and returns its exit code. Use it for noninteractive jobs. With `--quiet-success`, exit 0 prints one line even if warnings appeared. Input from a pipe cannot tell you the producer's exit status. Logs can contain secrets.
+
+## Check a Linux machine before starting a job
+
+```sh
+agent-run
+agent-run --min-ram 2048 --min-disk 4096 --cpus 2 -- make -j2
+agent-log --quiet-success -- agent-run --cpus 2 -- python3 -B -m unittest -v
+```
+
+Without a command, print the current headroom. By default a job needs 1,024 MiB available RAM and 1,024 MiB free on the current filesystem. The RAM check uses Linux MemAvailable and remaining space under visible cgroup v2 memory limits. A job starts with at most two of its allowed logical CPUs and nice level 10 or lower priority. These settings affect only this process and its child.
+
+Identical argument lists run from the same directory by the same user share a duplicate check within the Linux network namespace. Environment differences do not distinguish jobs. The check uses an inherited socket, so a process that closes extra descriptors can release it early. Background descendants can hold it longer. Use foreground jobs.
+
+A refusal before launch exits 75 for low headroom or a duplicate, 1 for resource errors, 2 for bad options and 126 or 127 for a launch failure. A started command owns its exit code. Commands after `--` run directly with your permissions. Neither wrapper supplies a sandbox. Memory and disk are checked at launch only. They are not reserved or capped. Use your existing worker limits, thermal controls and concurrency rules.
 
 ## Hand a task to another session
 

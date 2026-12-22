@@ -27,7 +27,7 @@ class Tools(unittest.TestCase):
         self.invoke("git", "update-ref", "refs/remotes/origin/main", "HEAD")
 
     def test_version_without_a_checkout_or_data(self):
-        for name in ("agent-du", "git-leftovers", "agent-clean", "agent-handoff"):
+        for name in ("agent-du", "git-leftovers", "agent-clean", "agent-handoff", "agent-pack", "agent-log", "agent-run"):
             self.assertRegex(self.invoke(TOOLS / name, "--version"), rf"^{name} \d+\.\d+\.\d+\n$")
 
     def commit(self, message="test"):
