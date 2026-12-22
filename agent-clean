@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Preview old Git worktrees and ignored build output. Never delete files."""
+import argparse
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import time
+
+OUTPUTS = {"build", "dist", "out", "target", ".next", ".cache", ".pytest_cache",
+           "__pycache__", "tmp", "temp"}
+
+
+def git(path, *cmd):
+    return subprocess.check_output(
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", path, *cmd],
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+        stderr=subprocess.DEVNULL)
+
+
+def git_path(path, flag):
+    return Path(os.fsdecode(git(path, "rev-parse", "--path-format=absolute", flag)[:-1]))
+
+
+def old_size(root, cutoff, *, checkout=False):
+    """Return logical bytes only if the whole tree is old and ordinary."""
+    total = 0
+    stack = [root]
+    while stack:
+        path = stack.pop()
+        info = path.lstat()
+        if info.st_mtime > cutoff:
+            return None
+        if stat.S_ISREG(info.st_mode):
+            total += info.st_size
+        elif stat.S_ISDIR(info.st_mode):
+            if path.is_mount():
+                return None
+            for item in path.iterdir():
+                if item.name == ".git":
+                    if not checkout or path != root or not stat.S_ISREG(item.lstat().st_mode):
+                        return None
+                    continue
+                stack.append(item)
+        else:
+            return None
+    return total
+
+
+def inspect(path, fields, common, current, primary, cutoff):
+    if "locked" in fields:
+        return "locked"
+    if "prunable" in fields or not path.samefile(git_path(path, "--show-toplevel")):
+        raise ValueError("missing checkout")
+    if not common.samefile(git_path(path, "--git-common-dir")):
+        raise ValueError("different repository")
+    if "detached" in fields or "branch" not in fields:
+        return "detached HEAD"
+    if not fields["HEAD"].strip("0"):
+        return "no initial commit"
+    metadata = git_path(path, "--absolute-git-dir")
+    if any((metadata / marker).exists() for marker in
+           ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "BISECT_START")):
+        return "Git operation in progress"
+    if git(path, "rev-list", "--max-count=1", "HEAD", "--not", "--remotes"):
+        return "HEAD outside local remote-tracking refs"
+    status = git(path, "status", "--porcelain=v1", "-z", "--no-renames", "--ignored=matching",
+                 "--untracked-files=normal", "--ignore-submodules=none")
+    entries = status.split(b"\0")[:-1]
+    if any(not row.startswith(b"!! ") for row in entries):
+        return "local changes or untracked files"
+
+    tracked = set()
+    for row in git(path, "ls-files", "--stage", "-v", "-z").split(b"\0")[:-1]:
+        if not row.startswith(b"H 100"):
+            return "special index entries, links or submodules"
+        tracked.add(row.split(b"\t", 1)[1].split(b"/", 1)[0])
+
+    for row in entries:
+        name = row[3:].rstrip(b"/")
+        if b"/" in name or name in tracked:
+            continue
+        output = path / os.fsdecode(name)
+        if row.endswith(b"/"):
+            if output.name not in OUTPUTS:
+                continue
+        elif output.suffix not in {".tmp", ".temp"}:
+            continue
+        size = old_size(output, cutoff)
+        if size is not None:
+            print(f"REVIEW  {str(output)!r}  ignored output, {size:,} bytes")
+
+    if primary or path.samefile(current):
+        return "primary or selected checkout"
+    if entries:
+        return "contains ignored files"
+    if (metadata / "HEAD").stat().st_mtime > cutoff:
+        return "recent checkout"
+    size = old_size(path, cutoff, checkout=True)
+    if size is None:
+        return "recent files or special entries"
+    print(f"REVIEW  {str(path)!r}  worktree, {size:,} bytes")
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version="agent-clean 1.1.0")
+    parser.add_argument("repo", nargs="?", default=".")
+    parser.add_argument("--days", type=int, default=14, help="minimum age in days (default 14)")
+    args = parser.parse_args()
+    if args.days < 0:
+        parser.error("--days must be nonnegative")
+    if any(k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")):
+        parser.error("unset Git repository overrides before scanning")
+    cutoff = time.time() - args.days * 86400
+    current = git_path(args.repo, "--show-toplevel")
+    common = git_path(args.repo, "--git-common-dir")
+    if git(current, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        parser.error("use a full checkout")
+    records = git(current, "worktree", "list", "--porcelain", "-z")
+    print(f"Preview only. Review items at least {args.days} days old. Nothing is deleted.")
+    result = 0
+    for i, record in enumerate(records.rstrip(b"\0").split(b"\0\0")):
+        fields = {}
+        for line in os.fsdecode(record).split("\0"):
+            key, _, value = line.partition(" ")
+            fields[key] = value
+        if "bare" in fields:
+            continue
+        path = Path(fields["worktree"])
+        try:
+            reason = inspect(path, fields, common, current, i == 0, cutoff)
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            print(f"KEEP    {str(path)!r}  incomplete scan")
+            result = 2
+            continue
+        if reason:
+            print(f"KEEP    {str(path)!r}  {reason}")
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.CalledProcessError, KeyError, ValueError, OverflowError):
+        print("Cannot inspect worktrees. Check Git and the repository path.", file=sys.stderr)
+        sys.exit(2)

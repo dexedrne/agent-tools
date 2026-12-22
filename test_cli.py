@@ -27,8 +27,140 @@ class Tools(unittest.TestCase):
         self.invoke("git", "update-ref", "refs/remotes/origin/main", "HEAD")
 
     def test_version_without_a_checkout_or_data(self):
-        for name in ("agent-du", "git-leftovers"):
+        for name in ("agent-du", "git-leftovers", "agent-clean", "agent-handoff"):
             self.assertRegex(self.invoke(TOOLS / name, "--version"), rf"^{name} \d+\.\d+\.\d+\n$")
+
+    def commit(self, message="test"):
+        self.invoke("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", message)
+
+    def test_handoff(self):
+        tool = TOOLS / "agent-handoff"
+        self.invoke(tool, code=2)
+        self.invoke("git", "init", "-b", "main")
+        self.assertIn("no commits yet", self.invoke(tool))
+        note = self.home / "draft"
+        note.write_text("private contents")
+        self.invoke("git", "add", "draft")
+        self.commit("private subject")
+        self.invoke("git", "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.invoke("git", "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.invoke("git", "branch", "-u", "origin/main")
+        note.write_text("staged contents")
+        self.invoke("git", "add", "draft")
+        note.write_text("private edits")
+        (self.home / "odd`name\n## header").touch()
+        index = self.home / ".git/index"
+        before = index.read_bytes()
+        report = self.invoke(tool, "--goal", "Ship", "--checks", "unit tests passed",
+                             "--blocker", "approval", "--next", "Review")
+        self.assertIn("1 staged, 1 unstaged, 1 untracked", report)
+        self.assertIn("origin/main", report)
+        self.assertIn("0 ahead, 0 behind", report)
+        for text in ("Ship", "unit tests passed", "approval", "Review"):
+            self.assertIn(text, report)
+        for text in ("private", "draft", "header", str(self.home)):
+            self.assertNotIn(text, report)
+        paths = self.invoke(tool, "--paths")
+        self.assertIn("MM draft", paths)
+        self.assertIn(r"odd\u0060name\n## header", paths)
+        self.assertNotIn("private", paths)
+        self.assertEqual(index.read_bytes(), before)
+        self.commit("private subject")
+        self.invoke("git", "switch", "--detach")
+        detached = self.invoke(tool)
+        self.assertIn("detached", detached)
+        self.assertIn("Outside local remote-tracking refs", detached)
+        self.assertNotIn("private", detached)
+
+    def test_conflict(self):
+        self.repo()
+        path = self.home / "two words"
+        for branch in ("other", "main"):
+            self.invoke("git", "switch", *(["-c"] if branch == "other" else []), branch)
+            path.write_text(branch)
+            self.invoke("git", "add", path.name)
+            self.commit()
+        self.invoke("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "merge", "other", code=1)
+        report = self.invoke(TOOLS / "agent-handoff")
+        self.assertIn("1 conflict", report)
+        self.assertNotIn(path.name, report)
+        self.assertIn("AA two words", self.invoke(TOOLS / "agent-handoff", "--paths"))
+        self.assertNotIn("REVIEW", self.invoke(TOOLS / "agent-clean", "--days", "0"))
+
+    def test_clean_protects_worktrees(self):
+        self.repo()
+        tool = TOOLS / "agent-clean"
+        self.invoke("git", "worktree", "add", "-b", "side", "trial")
+        side = self.home / "trial"
+        def scan():
+            return self.invoke(tool, "--days", "0")
+        self.assertNotIn("REVIEW", self.invoke(tool))
+        self.assertIn(f"REVIEW  {str(side)!r}", scan())
+        self.assertNotIn("REVIEW", self.invoke(tool, side, "--days", "0"))
+        self.invoke("git", "worktree", "lock", side)
+        self.assertNotIn("REVIEW", scan())
+        self.invoke("git", "worktree", "unlock", side)
+        note = side / "local"
+        note.write_text("keep")
+        self.assertNotIn("REVIEW", scan())
+        self.invoke("git", "-C", side, "add", "local")
+        self.assertNotIn("REVIEW", scan())
+        self.invoke("git", "-C", side, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "local")
+        self.assertIn("outside local remote", scan())
+        self.invoke("git", "-C", side, "switch", "--detach")
+        self.assertIn("detached", scan())
+        self.assertEqual(note.read_text(), "keep")
+        side.rename(self.home / "moved")
+        self.assertIn("incomplete", self.invoke(tool, code=2))
+
+    def test_clean_ignored_outputs(self):
+        self.repo()
+        tool = TOOLS / "agent-clean"
+        (self.home / ".git/info/exclude").write_text("dist/\nbuild\n*.tmp\ntarget\n.env\n")
+        build = self.home / "dist"
+        build.mkdir()
+        file = build / "asset"
+        file.write_bytes(b"x" * 1024)
+        (self.home / "build").symlink_to(build)
+        (self.home / ".env").touch()
+        (self.home / "target").write_text("ordinary file")
+        os.utime(self.home / "target", (1, 1))
+        scratch = self.home / "old.tmp"
+        scratch.write_text("test")
+        self.assertNotIn("REVIEW", self.invoke(tool))
+        self.assertEqual(self.invoke("git", "status", "--porcelain"), "")
+        for item in (file, build, scratch):
+            os.utime(item, (1, 1))
+        report = self.invoke(tool)
+        self.assertIn("1,024 bytes", report)
+        self.assertIn("old.tmp", report)
+        self.assertEqual(report.count("REVIEW"), 2)
+        self.assertNotIn(".env", report)
+        self.assertNotIn("target", report)
+        self.assertEqual(file.read_bytes(), b"x" * 1024)
+        self.assertTrue(scratch.exists())
+        (build / ".git").touch()
+        self.assertNotIn(str(build), self.invoke(tool, "--days", "0"))
+        self.invoke(tool, "--days", "-1", code=2)
+
+    def test_clean_keeps_ignored_work_and_hidden_edits(self):
+        self.repo()
+        self.invoke("git", "worktree", "add", "-b", "trial", "side")
+        side = self.home / "side"
+        (self.home / ".git/info/exclude").write_text(".env\n")
+        (side / ".env").touch()
+        tool = TOOLS / "agent-clean"
+        self.assertIn("contains ignored files", self.invoke(tool, "--days", "0"))
+        self.invoke("git", "-C", side, "add", "-f", ".env")
+        self.invoke("git", "-C", side, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "tracked")
+        self.invoke("git", "update-ref", "refs/remotes/origin/trial", "trial")
+        self.invoke("git", "-C", side, "update-index", "--assume-unchanged", ".env")
+        (side / ".env").write_text("keep")
+        self.assertNotIn("REVIEW", self.invoke(tool, "--days", "0"))
 
     def test_worktrees(self):
         self.repo()

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Print a Markdown handoff for one Git checkout. Nothing is written to the repo."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+
+def code(text):
+    # Treat filenames and notes as data, even with backticks and newlines.
+    return "`" + json.dumps(text, ensure_ascii=True)[1:-1].replace("`", r"\u0060") + "`"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version="agent-handoff 1.1.0")
+    parser.add_argument("repo", nargs="?", default=".")
+    parser.add_argument("--paths", action="store_true", help="include up to 40 changed paths")
+    parser.add_argument("--goal", help="what you are trying to do")
+    parser.add_argument("--checks", help="what you ran and the results")
+    parser.add_argument("--blocker", help="what still needs a decision")
+    parser.add_argument("--next", help="where to resume")
+    args = parser.parse_args()
+    if any(k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")):
+        parser.error("unset Git repository overrides before making a handoff")
+
+    def git(*cmd):
+        return subprocess.check_output(
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", args.repo, *cmd],
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+            stderr=subprocess.DEVNULL)
+
+    status = git("status", "--porcelain=v2", "-z", "--branch", "--no-renames",
+                 "--untracked-files=all", "--ignore-submodules=none")
+    headers = {}
+    counts = dict(staged=0, unstaged=0, untracked=0, conflicts=0)
+    paths = []
+    for raw in status.rstrip(b"\0").split(b"\0"):
+        entry = os.fsdecode(raw)
+        if entry.startswith("# "):
+            key, value = entry[2:].split(" ", 1)
+            headers[key] = value
+            continue
+        if entry.startswith("? "):
+            counts["untracked"] += 1
+            xy, path = "??", entry[2:]
+        elif entry.startswith(("u ", "1 ")):
+            # Porcelain v2 uses 10 fields before a conflicted path and 8 otherwise.
+            conflict = entry.startswith("u ")
+            _, xy, *metadata, path = entry.split(" ", 10 if conflict else 8)
+            if conflict:
+                counts["conflicts"] += 1
+            else:
+                counts["staged"] += xy[0] != "."
+                counts["unstaged"] += xy[1] != "."
+        else:
+            raise ValueError("unknown status entry")
+        if args.paths and len(paths) <= 40:
+            paths.append(code(f"{xy} {path}"))
+
+    oid = headers["branch.oid"]
+    local = []
+    if oid != "(initial)":
+        local = git("rev-list", "--max-count=6", oid, "--not", "--remotes").decode().splitlines()
+    print("# Agent handoff\n")
+    if args.goal:
+        print("- Goal", code(args.goal))
+    print("- Branch", code(headers["branch.head"]))
+    print("- HEAD", "no commits yet" if oid == "(initial)" else code(oid[:12]))
+    if "branch.upstream" in headers:
+        relation = "unavailable"
+        if "branch.ab" in headers:
+            ahead, behind = headers["branch.ab"].split()
+            relation = f"({ahead[1:]} ahead, {behind[1:]} behind)"
+        print("- Upstream", code(headers["branch.upstream"]), relation)
+    else:
+        print("- No upstream set")
+    if local:
+        ids = ", ".join(code(x[:12]) for x in local[:5])
+        print("- Outside local remote-tracking refs", ids + (" (more omitted)" if len(local) > 5 else ""))
+    summary = [f"{v} {k.removesuffix('s') if v == 1 else k}" for k, v in counts.items() if v]
+    print("- Working tree", ", ".join(summary) or "clean")
+    for path in paths[:40]:
+        print("  -", path)
+    if len(paths) > 40:
+        print("  - Display limited to 40 paths")
+    print("\n## Resume\n")
+    print("- Checks", code(args.checks) if args.checks else "not recorded")
+    if args.blocker:
+        print("- Blocker", code(args.blocker))
+    print("- Next", code(args.next) if args.next else
+          ("inspect conflicts with `git status`" if counts["conflicts"] else "review `git status` before editing"))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.CalledProcessError, KeyError, ValueError, IndexError):
+        print("Cannot read checkout. Check Git and the repository path.", file=sys.stderr)
+        sys.exit(2)

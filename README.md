@@ -1,27 +1,63 @@
 # Agent tools
 
-Two small, read-only tools for the morning after a long coding session.
+Four read-only tools for people working with coding agents. Each command is a standalone Python script. No server, account or pip install.
 
-* **Where did the work go?** [`git-leftovers`](git-leftovers) checks every linked checkout of a repository, including detached worktrees.
-* **Where did the disk space go?** [`agent-du`](agent-du) counts files in the Codex and Claude Code data directories without opening conversations.
-
-Both commands work independently. Each is one Python script. No daemon, API key, or pip install. Tested on Linux. Use Python 3.10+ and a recent Git with `git worktree list --porcelain -z` support.
+| When you want to… | Run |
+| --- | --- |
+| [Hand a task to another session](#hand-a-task-to-another-session) | `python3 agent-handoff` |
+| [Find old worktrees and build output](#find-old-worktrees-and-build-output) | `python3 agent-clean` |
+| [Find unfinished edits and local commits](#find-the-edit-you-nearly-missed) | `python3 git-leftovers` |
+| [Measure local agent storage](#count-local-agent-files) | `python3 agent-du` |
 
 ## Get the scripts
 
-[Download both scripts and SHA256SUMS](https://github.com/dexedrne/agent-tools/releases/latest) into one folder. Review the scripts and verify the downloads with `sha256sum -c SHA256SUMS`. Or clone the repository to get the tests too.
+Use Python 3.10+ and a recent Git with `git worktree list --porcelain -z` support. Tested on Linux. Clone the repository for the scripts and tests.
 
 ```sh
 git clone https://github.com/dexedrne/agent-tools.git
 cd agent-tools
 ```
 
-Check which versions you have without scanning any folders.
+Or download scripts from a [release](https://github.com/dexedrne/agent-tools/releases/latest). To verify a complete set, download the scripts and matching `SHA256SUMS` together and run `sha256sum -c SHA256SUMS`. Review the code before running it. Each command accepts `--version`.
+
+## Hand a task to another session
+
+Point the script at a checkout. Copy its Markdown into your next session or redirect it to a private file outside the project.
 
 ```sh
-python3 git-leftovers --version
-python3 agent-du --version
+python3 agent-handoff ~/src/site \
+  --goal "Fix the menu on narrow screens" \
+  --checks "Unit tests passed. Phone still unchecked." \
+  --blocker "Waiting for approval to publish" \
+  --next "Try the menu at 320px"
 ```
+
+The report includes the branch, HEAD, upstream differences when available, up to five commits outside local remote-tracking refs, and counts of staged, unstaged, untracked and conflicted paths. A path can have both staged and unstaged edits. Renames count as deletion and addition. All notes are optional. Checks are your own report and the command never runs them.
+
+Add `--paths` for up to 40 changed paths with Git status codes. By default the report omits filenames, diffs, commit messages and remote URLs. It never opens chat logs. Review the branch name and your notes before sharing. Keep secrets out of command arguments and shell history.
+
+## Find old worktrees and build output
+
+```sh
+python3 agent-clean ~/src/site
+python3 agent-clean ~/src/site --days 30
+```
+
+This is a preview. There is no delete option. It checks registered worktrees and reports logical file sizes. Example output follows.
+
+```text
+Preview only. Review items at least 14 days old. Nothing is deleted.
+REVIEW  '/src/site/dist'  ignored output, 8,192 bytes
+KEEP    '/src/site'  primary or selected checkout
+KEEP    '/src/draft'  HEAD outside local remote-tracking refs
+REVIEW  '/src/finished'  worktree, 42,500 bytes
+```
+
+- A whole checkout must be a clean, linked worktree with no ignored files. The main and selected checkouts stay protected. Locked, detached, dirty and unpushed worktrees are kept. The scanner also skips checkouts with submodules, tracked symlinks or special index flags.
+- Separately, it can list old ignored output at the checkout root, including in the primary checkout. It recognizes `build`, `dist`, `out`, `target`, `.next`, `.cache`, `.pytest_cache`, `__pycache__`, `tmp` and `temp` directories, plus `*.tmp` and `*.temp` files. It skips symlinks and nested Git checkouts.
+- The age threshold applies to the contents too. The default is 14 days. `--days 0` removes the age delay for inspection. Age cannot prove a job is finished. Confirm ownership, active sessions, backups and rollback needs before removing anything yourself.
+
+Both commands use local Git information without fetching. Remote-tracking refs can be stale. Use trusted checkouts because Git can run configured filters. Both commands exit 0 on success or 2 on an incomplete scan or invalid input. The cleanup report includes local paths, so keep it private.
 
 ## Find the edit you nearly missed
 
