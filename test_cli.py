@@ -109,6 +109,38 @@ class Tools(unittest.TestCase):
         base.rename(self.home / "moved")
         self.assertIn("Codex", self.invoke(TOOLS / "agent-du", code=2))
 
+    def test_unknown_home(self):
+        self.env["CODEX_HOME"] = "~no-such-user-for-this-test/private"
+        report = self.invoke(TOOLS / "agent-du", code=2)
+        self.assertIn("CODEX_HOME", report)
+        self.assertNotIn("private", report)
+        self.assertNotIn("Traceback", report)
+
+    def test_overlapping_roots(self):
+        data = self.home / "private"
+        nested = data / "nested"
+        nested.mkdir(parents=True)
+        (nested / "file").write_bytes(b"x" * 1024)
+        alias = self.home / "alias"
+        alias.symlink_to(data)
+        for codex, claude in ((data, data), (data, nested), (nested, data), (data, alias),
+                              (alias / "nested", data)):
+            with self.subTest(codex=codex, claude=claude):
+                self.env.update(CODEX_HOME=str(codex), CLAUDE_CONFIG_DIR=str(claude))
+                report = self.invoke(TOOLS / "agent-du", code=2)
+                self.assertIn("directories overlap", report)
+                self.assertNotIn("Total", report)
+                self.assertNotIn(str(self.home), report)
+        self.env.update(CODEX_HOME=str(data), CLAUDE_CONFIG_DIR=str(data / "missing"))
+        self.assertIn("Total logical size 1.0 KiB", self.invoke(TOOLS / "agent-du"))
+        # Similar names, hard links and a link leading outside the other root are not overlap.
+        separate = self.home / "private-2"
+        separate.mkdir()
+        os.link(nested / "file", separate / "file")
+        (data / "link").symlink_to(separate)
+        self.env.update(CODEX_HOME=str(data), CLAUDE_CONFIG_DIR=str(data / "link"))
+        self.assertIn("Total logical size 2.0 KiB", self.invoke(TOOLS / "agent-du"))
+
     def test_space(self):
         self.assertIn("No regular files", self.invoke(TOOLS / "agent-du", code=1))
         base = self.home / "private"

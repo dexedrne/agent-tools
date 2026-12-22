@@ -61,11 +61,26 @@ def size(n):
 
 def main():
     argparse.ArgumentParser(description=__doc__).parse_args()
+    try:
+        roots = {tool: (Path(base).expanduser(), names) for tool, (base, names) in ROOTS.items()}
+    except RuntimeError:
+        print("Cannot expand a home directory. Check CODEX_HOME and CLAUDE_CONFIG_DIR.", file=sys.stderr)
+        return 2
+    try:
+        codex, claude = (base.resolve(strict=True) for base, _ in roots.values())
+    except (OSError, RuntimeError):
+        # Missing or broken roots are handled per tool by measure().
+        pass
+    else:
+        if codex.is_relative_to(claude) or claude.is_relative_to(codex):
+            print("Codex and Claude Code data directories overlap. "
+                  "Set CODEX_HOME and CLAUDE_CONFIG_DIR to separate directories.", file=sys.stderr)
+            return 2
     cutoff = time.time() - 30 * 86400
     rows = []
     errors = 0
-    for tool, (base, names) in ROOTS.items():
-        groups, skipped = measure(Path(base).expanduser(), names, cutoff)
+    for tool, (base, names) in roots.items():
+        groups, skipped = measure(base, names, cutoff)
         if skipped:
             print(f"{tool} scan incomplete ({skipped} errors)", file=sys.stderr)
             errors += skipped

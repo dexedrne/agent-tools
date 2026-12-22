@@ -77,7 +77,7 @@ Total logical size 5.0 GiB
 
 The scan uses `~/.codex` and `~/.claude`. Override them with `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. It groups top-level SQLite files and their sidecars under databases and uses fixed labels for everything else. No project names, file paths or chat text appear in the report.
 
-Sizes are totals of regular file lengths. Hard links count once per path, sparse files can inflate the total and symlinks inside the data directories are skipped. A data directory itself can be a symlink to another drive. A missing directory is skipped and a broken root link reports an error. Choose separate, non-overlapping roots. Age is measured by last modification. Old files may still hold active sessions or original work. Nothing is compressed or removed.
+Sizes are totals of regular file lengths. Hard links count once per path, sparse files can inflate the total and symlinks inside the data directories are skipped. A data directory itself can be a symlink to another drive. A missing directory is skipped and a broken root link reports an error. If the two data directories are the same or one is inside the other, even through a symlinked root, the scan exits 2 before counting. Age is measured by last modification. Old files may still hold active sessions or original work. Nothing is compressed or removed.
 
 Exit 0 means the scan finished, 1 means no files were found, and 2 means an error or incomplete scan.
 
