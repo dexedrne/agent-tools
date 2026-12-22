@@ -26,7 +26,7 @@ git clone https://github.com/dexedrne/agent-tools.git
 cd agent-tools
 ```
 
-Or download scripts from a [release](https://github.com/dexedrne/agent-tools/releases/latest). To verify a complete set, download the scripts and matching `SHA256SUMS` together and run `sha256sum -c SHA256SUMS`. Review the code before running it. Each command accepts `--version`.
+Or [download all ten tools as a ZIP](https://github.com/dexedrne/agent-tools/archive/refs/heads/main.zip) and unzip it. The archive includes the agent guide and tests. Review the code before running it. Each command accepts `--version`. If your archive extractor drops executable permissions, run a script with `python3`, for example `python3 agent-budget < prompt.txt`.
 
 ## Find a Python definition
 
