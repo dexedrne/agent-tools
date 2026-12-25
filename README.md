@@ -2,15 +2,15 @@
 
 Ten small Python scripts for working with coding agents. They trim prompts and logs, stop the same job from running twice and find unfinished work before you delete a checkout. No server, account or pip install.
 
-You need Python 3.10+. The Git tools need Git 2.36 or newer and `agent-run` needs Linux.
+You need Python 3.10 or newer. The Git tools need Git 2.36 or newer and `agent-run` needs Linux.
 
 ```sh
 git clone https://github.com/dexedrne/agent-tools.git
 cd agent-tools
-./agent-run
+./agent-budget < README.md
 ```
 
-That last line prints your free memory and disk. You can also [download the ZIP](https://github.com/dexedrne/agent-tools/archive/refs/heads/main.zip). If unpacking it drops the executable bit, put `python3` in front of the script name.
+That last line counts the bytes of this page and lists its repeated lines. You can also [download the ZIP](https://github.com/dexedrne/agent-tools/archive/refs/heads/main.zip). If it says "Permission denied" after unpacking, put `python3` in front of the script name.
 
 Every tool has `--help`. Limits, exit codes and edge cases are in [docs/reference.md](docs/reference.md). [AGENT-GUIDE.md](AGENT-GUIDE.md) is a short text you can adapt for your agent's instructions.
 
@@ -96,6 +96,6 @@ Finds uncommitted edits, commits that no remote has and stashes, across all work
 
 Shows how much disk space Codex and Claude Code use, without reading your chats.
 
-## Tests and licence
+## Tests and license
 
-`python3 -B -m unittest -v` runs the tests. MIT, see [LICENSE](LICENSE).
+Tests: `python3 -B -m unittest -v`. MIT, see [LICENSE](LICENSE).
