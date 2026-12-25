@@ -1,4 +1,4 @@
-# Agent tools
+# Agent Tools
 
 Ten small Python scripts for working with coding agents. They trim prompts and logs, stop the same job from running twice and find unfinished work before you delete a checkout. No server, account or pip install.
 
